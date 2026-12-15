@@ -104,7 +104,6 @@ function announceWinner(){
 function refresh(){ render(); renderTokens(); announceWinner(); }
 function endTurn(){
   if(!allowed(S).end) return;
-  shownRoll = "–";
   act("End turn", ()=>Rules.endTurn(S, ui));
 }
 
@@ -113,9 +112,8 @@ const drawCard = (p, n)=> drawCards(S, p, n);
 // One roll per turn; the final space's effect applies.
 function rollDice(){
   if(!allowed(S).roll) return;
-  act("Roll", ()=>{ const r = Rules.rollDie(S, S.players[S.current], ui, "Movement"); shownRoll = r; Rules.roll(S, r, ui); });
+  act("Roll", ()=>{ const r = Rules.rollDie(S, S.players[S.current], ui, "Movement"); Rules.roll(S, r, ui); });
 }
-let shownRoll = "–";
 
 /* ---- Actions and in-page choices ----
    The rules ask for choices synchronously. An unanswered choice stops the action; once the player
@@ -157,7 +155,7 @@ function undo(){
   if(pending || !undoStack.length) return;
   const u = undoStack.pop(), history = S.history;
   S = revive(JSON.parse(u.state)); S.history = history; spare.unshift(...u.drawn);
-  trace(`[undo] ${u.label}`); shownRoll = "–";
+  trace(`[undo] ${u.label}`);
   refresh();
 }
 function recorded(gen){
@@ -194,9 +192,9 @@ function downloadLog(){
 }
 
 /* ---- Player decisions, handed to the rules ---- */
-const LANE_LABEL = { "-1":"Outer lane (+1) — costs 1 energy", 0:"Middle lane — free", 1:"Inner lane (−1) — gives 1 energy" };
+const LANES = [{ energy:-1, name:"Outer lane", price:"costs 1⚡" }, { energy:0, name:"Middle lane", price:"free" }, { energy:1, name:"Inner lane", price:"gives 1⚡" }];
 const ui = {
-  chooseLane(choices, title){ return choose(choices.map(o=>({ ...o, label:LANE_LABEL[o.energy] })), title, "lane"); },
+  chooseLane(choices, title, left){ return choose(choices.map(o=>({ ...o, label:LANES.find(l=>l.energy===o.energy).name, lands:Guide.landing(o.to, left) })), title, "lane"); },
   chooseCard(hand, title){ const pick = choose(hand.map((c,i)=>({ i, label:c })), title); return pick ? pick.i : null; },
   chooseChar(p, title){ const pick = choose(p.chars.map((c,i)=>({ i, label:c.name })).filter(o=>o.i!==p.activeIdx), title); return pick ? pick.i : null; },
   choosePlayer(pis, title){ const pick = choose(pis.map(pi=>{ const pl=S.players[pi];
@@ -214,30 +212,133 @@ function useAttack(atkIndex){
 }
 
 /* ========================= RENDER ========================= */
+// The turn guide: whose turn it is, the current step, its buttons and what just happened.
+function renderGuide(p, can){
+  const el = $("#guide"), hadFocus = el.contains(document.activeElement);
+  const lane = pending && pending.kind==="lane" ? pending : null;
+  const g = Guide.turnGuide(S, lane && { realm:Rules.realmOf(lane.choices[0].to) });
+  el.style.setProperty("--player", p.color);
+  el.innerHTML = "";
+  el.appendChild(h(`<div class="guide-head"><h2>${p.name}'s turn</h2><span class="energy" title="Energy pays for attacks and outer lanes">⚡ ${p.energy} energy</span></div>`));
+  el.appendChild(h(`<div class="stat-row"><div class="hpbar"><div style="width:${Math.round(100*p.hp/p.maxHp)}%"></div></div><span class="guide-hp">${p.hp}/${p.maxHp} HP</span></div>`));
+  const steps = h(`<ol class="steps"></ol>`);
+  Guide.STEPS.forEach((name,i)=>{
+    const done = g.step==null || i<g.step, skipped = i===0 && done && g.moveSkipped;
+    steps.appendChild(h(`<li class="${i===g.step ? "now" : done ? "done" : ""}"${i===g.step ? ' aria-current="step"' : ""}><span class="num">${skipped ? "–" : done ? "✓" : i+1}</span>${name}${skipped ? " (skipped)" : ""}</li>`));
+  });
+  el.appendChild(steps);
+  const say = h(`<div role="status"><h3 class="guide-title">${g.title}</h3><p class="guide-detail">${g.detail}</p></div>`);
+  el.appendChild(say);
+
+  const row = h(`<div class="guide-actions"></div>`);
+  const add = (label, fn, cls)=>{ const b = btn(label, fn); b.className = cls; row.appendChild(b); return b; };
+  if(lane) LANES.forEach(l=>{
+    const k = lane.choices.findIndex(o=>o.energy===l.energy), o = lane.choices[k];
+    const b = add("", ()=>answer(k), "lane");
+    b.innerHTML = `<b>${l.name}</b> <span class="price">${l.price}</span><span class="lands">${!o ? "You need 1⚡ for this lane" : o.lands ? `Lands on: ${SPACES[o.lands].text || "blank space"}` : "Goes past the next realm entrance"}</span>`;
+    b.disabled = !o;
+  });
+  else if(can.roll){
+    add("Roll the die 🎲", rollDice, "primary");
+    if(Rules.supportActive(p, "Steady March")) add("Move exactly 3", ()=> act("Steady March", ()=>Rules.steadyMarch(S, ui)), "");
+    if(Rules.supportActive(p, "Teleportation Spell")) add("Teleport (up to 3)", ()=> act("Teleportation Spell", ()=>Rules.teleportMove(S, ui)), "");
+  }
+  if(can.end && !lane) add(g.step===2 ? "End turn ▶" : can.roll ? "End turn (debug)" : "End turn without an action", endTurn, g.step===2 ? "primary" : "ghost");
+  if(row.children.length) el.appendChild(row);
+
+  const lines = Guide.justHappened(S.history).slice(-5);
+  if(lines.length){
+    const box = h(`<div class="happened"><b>Just happened</b><ul></ul></div>`);
+    lines.forEach(l=>{ const li = document.createElement("li"); li.textContent = l; box.lastChild.appendChild(li); });
+    el.appendChild(box);
+  }
+  if(hadFocus) el.focus({ preventScroll:true });
+}
+
+let shownView = null;
 function render(){
   if(!pending) saveState();
   const p = S.players[S.current];
-  $("#turnLabel").textContent = `${p.name}`;
-  $("#phaseLabel").textContent = `• ${S.phase} • ${p.hp} HP • ${p.energy} ⚡ • ${S.deck.length} in deck`;
+  $("#phaseLabel").textContent = `${S.deck.length} cards left in deck`;
 
-  const can = allowed(S);
-  $("#endTurnBtn").disabled = !can.end;
+  const can = allowed(S), why = Guide.blocked(S, !!pending);
+  if(pending) Object.keys(can).forEach(k=>{ can[k] = false; });   // only the pending choice can be answered
   $("#undoBtn").disabled = !!pending || !undoStack.length;
   $("#undoBtn").title = undoStack.length ? `Undo: ${undoStack[undoStack.length-1].label}` : "Nothing to undo";
+  renderGuide(p, can);
   const panel = $("#sidePanel");
   panel.innerHTML = "";
+  const section = (title, note)=> h(`<div class="section"><b>${title}</b>${note ? `<span class="why">${note}</span>` : ""}</div>`);
 
-  panel.appendChild(h(`<h2 style="color:${p.color}">${p.name}</h2>`));
-  const hpPct = Math.round(100*p.hp/p.maxHp);
-  panel.appendChild(h(`<div class="stat-row"><span class="pill">HP ${p.hp}/${p.maxHp}</span>
-    <div class="hpbar"><div style="width:${hpPct}%"></div></div></div>`));
+  // Only the active character attacks.
+  panel.appendChild(section(`Action — ${activeChar(p).name}`, why.action));
+  const atkWrap = h(`<div class="attacks"></div>`);
+  activeChar(p).attacks.forEach((a,ai)=>{
+    const cost = attackCost(p, ai, null, !!p.bonusAttack), costLabel = a.costOf ? "*" : cost;   // * = cost depends on roll/energy
+    const kind = ["basic","skill","ultimate"][ai], bonuses = (a.target==="enemy" || a.area) ? Rules.attackerBonuses(p, kind, !!a.area) : [];
+    const plus = bonuses.reduce((s,[,n])=>s+n, 0), cheaper = !a.costOf && cost < a.cost;
+    const row = h(`<div class="atk"><span>${a.name} <span style="color:var(--muted)">— ${a.note}</span>${plus ? ` <span class="buff" title="Each hit: ${bonuses.map(([s,n])=>`${s} +${n}`).join(", ")}">(+${plus})</span>` : ""}</span><span class="cost${cheaper ? " buff" : ""}"${cheaper ? ` title="Base cost ${a.cost}⚡"` : ""}>${costLabel}⚡</span></div>`);
+    const short = !a.costOf && p.energy < cost;
+    const use = btn(can.attack && short ? `Need ${cost}⚡` : "Use", ()=> useAttack(ai));
+    use.disabled = !can.attack || short;   // a cost set by the roll is checked at resolve time
+    row.classList.toggle("ready", !use.disabled);
+    row.appendChild(use);
+    atkWrap.appendChild(row);
+  });
+  panel.appendChild(atkWrap);
+  const swRow = h(`<div class="controls switch-row"><span class="or">or</span></div>`);
+  p.chars.forEach((c,ci)=>{ if(ci===p.activeIdx) return;
+    const sw = btn(`Switch to ${c.name}`, ()=> act(`Switch to ${c.name}`, ()=>Rules.switchActive(S, ci)));
+    sw.disabled = !can.switchChar; swRow.appendChild(sw); });
+  panel.appendChild(swRow);
 
-  const eRow = h(`<div class="stat-row"><span class="pill energy">⚡ Energy: ${p.energy}</span></div>`);
-  if(S.debug){   // free resources: Debug only
-    eRow.appendChild(btn("+1", ()=>{ p.energy++; render(); }));
-    eRow.appendChild(btn("−1", ()=>{ if(p.energy>0){p.energy--; render();} }));
+  panel.appendChild(section(`Your cards (${p.hand.length}/6)`, p.hand.length ? why.cards : null));
+  const hand = h(`<div class="hand"></div>`);
+  p.hand.forEach((card,ci)=>{
+    const def = cardByName(card);
+    const cls = def && def.cls ? ` · ${def.cls}` : "";
+    const cc = h(`<div class="tcard ${def?def.type:''}">
+      <div class="tcard-name">${card}</div>
+      <div class="tcard-type">${def?def.type:''}${cls}</div>
+      <div class="tcard-text">${def?def.text:''}</div>
+      ${def && !Rules.typeActive(p, def) ? `<div class="tcard-warn">Needs an active ${def.cls} character</div>` : ""}
+    </div>`);
+    cc.onclick = ()=> openCard(card, ci);
+    hand.appendChild(cc);
+  });
+  panel.appendChild(hand);
+  const handCtrls = h(`<div class="controls" style="margin-top:6px"></div>`);
+  if(S.debug) handCtrls.appendChild(btn("Draw +1", ()=>{ drawCard(p,1); render(); }));
+  const discardB = btn("Discard a card for 1⚡", ()=> act("Discard for energy", ()=>{
+    const i = ui.chooseCard(p.hand, "Discard which card for +1 energy?"); if(i==null) return;
+    const q = S.players[S.current], [c] = q.hand.splice(i, 1); S.discard.push(c); q.energy++; log(`${q.name} discarded ${c} for +1 energy.`);
+  }));
+  discardB.disabled = !can.cards || !p.hand.length; handCtrls.appendChild(discardB);
+  if(Rules.supportActive(p, "Enchanted Library")){
+    const lib = btn("Library: 2⚡ → draw 1", ()=>{ Rules.libraryDraw(S); render(); });
+    lib.disabled = !can.cards || p.energy<2 || p.hand.length>=6; handCtrls.appendChild(lib);
   }
-  panel.appendChild(eRow);
+  if(Rules.supportActive(p, "Refined Strategy")){
+    const rs = btn("Refined Strategy: swap a card", ()=> act("Refined Strategy", ()=>Rules.refinedSwap(S, ui.chooseCard(S.players[S.current].hand, "Discard which card to draw a new one?"))));
+    rs.disabled = !can.cards || p.refinedUsed || !p.hand.length; handCtrls.appendChild(rs);
+  }
+  panel.appendChild(handCtrls);
+
+  panel.appendChild(section(`Equipped supports (${(p.supports||[]).length}/2)`));
+  const slots = h(`<div class="supports"></div>`);
+  for(let i=0;i<2;i++){
+    const name = (p.supports||[])[i];
+    if(name){
+      const def = cardByName(name);
+      const s = h(`<div class="slot filled"><div class="slot-name">${name}</div><div class="slot-text">${def?def.text:""}</div></div>`);
+      const un = btn("Unequip", ()=> act(`Unequip ${name}`, ()=>{ const q = S.players[S.current]; q.supports.splice(i,1); S.discard.push(name); log(`${q.name} unequipped ${name}.`); }));
+      un.disabled = !can.cards; s.appendChild(un);
+      slots.appendChild(s);
+    } else {
+      slots.appendChild(h(`<div class="slot empty">empty slot</div>`));
+    }
+  }
+  panel.appendChild(slots);
 
   const chRow = h(`<div class="chars"></div>`);
   p.chars.forEach((c,ci)=>{
@@ -263,97 +364,6 @@ function render(){
 
   if(p.effects.length) panel.appendChild(h(`<div style="font-size:11px;color:var(--good)">Active: ${p.effects.map(e=>e.card).join(" · ")}</div>`));
 
-  // Only the active character attacks.
-  panel.appendChild(h(`<div class="section"><b>Attacks — ${activeChar(p).name}</b></div>`));
-  const atkWrap = h(`<div class="attacks"></div>`);
-  activeChar(p).attacks.forEach((a,ai)=>{
-    const cost = attackCost(p, ai, null, !!p.bonusAttack), costLabel = a.costOf ? "*" : cost;   // * = cost depends on roll/energy
-    const kind = ["basic","skill","ultimate"][ai], bonuses = (a.target==="enemy" || a.area) ? Rules.attackerBonuses(p, kind, !!a.area) : [];
-    const plus = bonuses.reduce((s,[,n])=>s+n, 0), cheaper = !a.costOf && cost < a.cost;
-    const row = h(`<div class="atk"><span>${a.name} <span style="color:var(--muted)">— ${a.note}</span>${plus ? ` <span class="buff" title="Each hit: ${bonuses.map(([s,n])=>`${s} +${n}`).join(", ")}">(+${plus})</span>` : ""}</span><span class="cost${cheaper ? " buff" : ""}"${cheaper ? ` title="Base cost ${a.cost}⚡"` : ""}>${costLabel}⚡</span></div>`);
-    const use = btn("Use", ()=> useAttack(ai));
-    use.disabled = !can.attack || (!a.costOf && p.energy < cost);   // a cost set by the roll is checked at resolve time
-    row.appendChild(use);
-    atkWrap.appendChild(row);
-  });
-  panel.appendChild(atkWrap);
-  const swRow = h(`<div class="controls"></div>`);
-  p.chars.forEach((c,ci)=>{ if(ci===p.activeIdx) return;
-    const sw = btn(`Switch to ${c.name}`, ()=> act(`Switch to ${c.name}`, ()=>Rules.switchActive(S, ci)));
-    sw.disabled = !can.switchChar; swRow.appendChild(sw); });
-  panel.appendChild(swRow);
-
-  const dice = h(`<div class="section"><b>Dice & Movement</b></div>`);
-  panel.appendChild(dice);
-  const drow = h(`<div class="controls"></div>`);
-  drow.appendChild(h(`<span id="dice">${shownRoll}</span>`));
-  const rollB = btn("Roll 🎲", rollDice);
-  rollB.disabled = !can.roll;
-  drow.appendChild(rollB);
-  if(Rules.supportActive(p, "Steady March")){
-    const m = btn("Move exactly 3", ()=> act("Steady March", ()=>Rules.steadyMarch(S, ui))); m.disabled = S.phase!=="Move"; drow.appendChild(m);
-  }
-  if(Rules.supportActive(p, "Teleportation Spell")){
-    const t = btn("Teleport (up to 3)", ()=> act("Teleportation Spell", ()=>Rules.teleportMove(S, ui))); t.disabled = S.phase!=="Move"; drow.appendChild(t);
-  }
-  panel.appendChild(drow);
-  // Lanes are picked when the move reaches a realm entrance; until then these stay greyed out.
-  const laneAsk = pending && pending.kind==="lane" ? pending : null;
-  const lanes = h(`<div class="controls"></div>`);
-  [[-1,"Outer lane (+1): costs 1⚡"],[0,"Middle lane: free"],[1,"Inner lane (−1): gives 1⚡"]].forEach(([e,label])=>{
-    const k = laneAsk ? laneAsk.choices.findIndex(o=>o.energy===e) : -1;
-    const b = btn(label, ()=>answer(k)); b.classList.add("lane"); b.disabled = k<0; lanes.appendChild(b);
-  });
-  panel.appendChild(lanes);
-  if(laneAsk){ const t = h(`<div style="font-size:12px;color:var(--accent)"></div>`); t.textContent = laneAsk.title; panel.appendChild(t); }
-
-  panel.appendChild(h(`<div class="section"><b>Support Slots (${(p.supports||[]).length}/2)</b></div>`));
-  const slots = h(`<div class="supports"></div>`);
-  for(let i=0;i<2;i++){
-    const name = (p.supports||[])[i];
-    if(name){
-      const def = cardByName(name);
-      const s = h(`<div class="slot filled"><div class="slot-name">${name}</div><div class="slot-text">${def?def.text:""}</div></div>`);
-      const un = btn("Unequip", ()=> act(`Unequip ${name}`, ()=>{ const q = S.players[S.current]; q.supports.splice(i,1); S.discard.push(name); log(`${q.name} unequipped ${name}.`); }));
-      un.disabled = !can.cards; s.appendChild(un);
-      slots.appendChild(s);
-    } else {
-      slots.appendChild(h(`<div class="slot empty">empty slot</div>`));
-    }
-  }
-  panel.appendChild(slots);
-
-  panel.appendChild(h(`<div class="section"><b>Hand (${p.hand.length}/6)</b></div>`));
-  const hand = h(`<div class="hand"></div>`);
-  p.hand.forEach((card,ci)=>{
-    const def = cardByName(card);
-    const cls = def && def.cls ? ` · ${def.cls}` : "";
-    const cc = h(`<div class="tcard ${def?def.type:''}">
-      <div class="tcard-name">${card}</div>
-      <div class="tcard-type">${def?def.type:''}${cls}</div>
-      <div class="tcard-text">${def?def.text:''}</div>
-    </div>`);
-    cc.onclick = ()=> openCard(card, ci);
-    hand.appendChild(cc);
-  });
-  panel.appendChild(hand);
-  const handCtrls = h(`<div class="controls" style="margin-top:6px"></div>`);
-  if(S.debug) handCtrls.appendChild(btn("Draw +1", ()=>{ drawCard(p,1); render(); }));
-  const discardB = btn("Discard→+1⚡", ()=> act("Discard for energy", ()=>{
-    const i = ui.chooseCard(p.hand, "Discard which card for +1 energy?"); if(i==null) return;
-    const q = S.players[S.current], [c] = q.hand.splice(i, 1); S.discard.push(c); q.energy++; log(`${q.name} discarded ${c} for +1 energy.`);
-  }));
-  discardB.disabled = !can.cards || !p.hand.length; handCtrls.appendChild(discardB);
-  if(Rules.supportActive(p, "Enchanted Library")){
-    const lib = btn("Library: 2⚡ → draw 1", ()=>{ Rules.libraryDraw(S); render(); });
-    lib.disabled = !can.cards || p.energy<2 || p.hand.length>=6; handCtrls.appendChild(lib);
-  }
-  if(Rules.supportActive(p, "Refined Strategy")){
-    const rs = btn("Refined Strategy: swap a card", ()=> act("Refined Strategy", ()=>Rules.refinedSwap(S, ui.chooseCard(S.players[S.current].hand, "Discard which card to draw a new one?"))));
-    rs.disabled = !can.cards || p.refinedUsed || !p.hand.length; handCtrls.appendChild(rs);
-  }
-  panel.appendChild(handCtrls);
-
   // Public information only: HP, characters, equipped supports and hand size. Card names in hand and energy stay hidden.
   panel.appendChild(h(`<div class="section"><b>Other players</b></div>`));
   S.players.forEach((o,oi)=>{
@@ -375,15 +385,20 @@ function render(){
   if(S.debug){
     panel.appendChild(h(`<div class="section"><b>Manual Damage / Heal</b></div>`));
     panel.appendChild(buildDamageHelper());
+    const eRow = h(`<div class="controls" style="margin-top:6px"></div>`);   // free resources
+    eRow.appendChild(btn("Energy +1", ()=>{ p.energy++; render(); }));
+    eRow.appendChild(btn("Energy −1", ()=>{ if(p.energy>0){ p.energy--; render(); } }));
+    panel.appendChild(eRow);
   }
 
   panel.appendChild(h(`<div class="section"><b>Log</b></div>`));
   const logEl = h(`<div class="log"></div>`);
   S.log.forEach(l=> logEl.appendChild(h(`<div>${l}</div>`)));
   panel.appendChild(logEl);
-  if(pending){   // only the pending choice can be answered
-    panel.querySelectorAll("button:not(.lane)").forEach(b=>b.disabled = true);
-    $("#endTurnBtn").disabled = true;
+  const view = [S.current, S.phase].join();   // a new step starts at the top of the panel
+  if(view!==shownView){ shownView = view; panel.parentElement.querySelector(".side-scroll").scrollTop = 0; }
+  if(pending){
+    document.querySelectorAll("#side button:not(.lane)").forEach(b=>b.disabled = true);
   }
 }
 
@@ -409,9 +424,19 @@ function openCard(card, idx){
   $("#cardModalTitle").textContent = card;
   $("#cardModalType").textContent = def ? (def.type + (def.cls?` · ${def.cls}`:"")) : "";
   $("#cardModalText").textContent = def ? def.text : "";
-  $("#cardModalNote").textContent = def && def.type==="support"
-    ? "Playing a support card equips it to a support slot (max 2)."
-    : (def && def.apply ? "Playing this auto-applies its effect." : "No auto-effect — apply the text manually, then it will be discarded.");
+  const p = S.players[S.current], can = allowed(S), support = def && def.type==="support";
+  const stop = !can.events ? "The game is over."
+    : !support ? null
+    : S.phase==="Move" ? "Move first. You can equip this after you move."
+    : !can.cards ? "Supports can only be equipped before your action."
+    : p.supports.length>=2 ? "Both support slots are full. Unequip one first." : null;
+  $("#cardModalNote").textContent = stop
+    || (def && !Rules.typeActive(p, def) ? `This only works while your active character is ${def.cls}.`
+    : support ? "Stays equipped until you swap it out. You can have 2."
+    : def && def.apply ? "Takes effect right away, then it is discarded."
+    : "You apply this one by hand: follow the text, then it is discarded.");
+  $("#cardPlay").textContent = support ? "Equip" : "Play";
+  $("#cardPlay").disabled = !!stop;
   $("#cardModal").classList.remove("hidden");
 }
 $("#cardClose").onclick = ()=> $("#cardModal").classList.add("hidden");
@@ -420,10 +445,6 @@ $("#cardPlay").onclick = ()=>{
   if(openCardIdx==null){ $("#cardModal").classList.add("hidden"); return; }
   const name = p.hand[openCardIdx];
   const def = cardByName(name);
-  if(def && def.type==="support"){
-    if(!allowed(S).cards){ alert("Supports are equipped in the Main phase, before your action."); return; }
-    if((p.supports||[]).length>=2){ alert("Both support slots are full — unequip one first."); return; }
-  }
   $("#cardModal").classList.add("hidden");
   const i = openCardIdx;
   act(`${def && def.type==="support" ? "Equip" : "Play"} ${name}`, ()=> def && def.type==="support" ? Rules.equipSupport(S, i) : Rules.playEvent(S, i, ui));
@@ -436,7 +457,7 @@ function sc(){ return S.scale || 1; }
 const SHARE_OFFSETS = [[0,0],[-14,-14],[14,14],[14,-14],[-14,14]];
 function renderTokens(){
   const board = $("#board");
-  board.querySelectorAll(".token").forEach(t=>t.remove());
+  board.querySelectorAll(".token, .landing").forEach(t=>t.remove());
   const seen = {};
   S.players.forEach((p, pi)=>{
     if(isOut(p)) return;   // eliminated players leave the board
@@ -450,13 +471,29 @@ function renderTokens(){
     t.title = `${p.name} — ${spaceLabel(p.pos)}`;
     board.appendChild(t);
   });
+  if(pending && pending.kind==="lane") pending.choices.forEach((o,k)=>{
+    if(!o.lands) return;
+    const s = SPACES[o.lands], b = btn(o.label.split(" ")[0], ()=>answer(k));
+    b.className = "landing"; b.title = `${o.label}: lands on ${s.text || "blank space"}`;
+    b.style.left = s.x*sc()+"px"; b.style.top = s.y*sc()+"px";
+    board.appendChild(b);
+  });
+  followPiece();
+}
+// Scroll the board when the piece to watch has moved or changed, not on every redraw.
+let followed = null;
+function followPiece(){
+  const pos = S.players[S.current].pos, key = [S.current, pos, S.scale].join();
+  if(key===followed || S.scale==null) return;
+  followed = key;
+  const wrap = $("#boardWrap"), s = SPACES[pos], calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  wrap.scrollTo({ left:s.x*sc()-wrap.clientWidth/2, top:s.y*sc()-wrap.clientHeight/2, behavior:calm ? "auto" : "smooth" });
 }
 
 /* ========================= HELPERS ========================= */
 function h(html){ const d=document.createElement("div"); d.innerHTML=html.trim(); return d.firstChild; }
 function btn(label, fn){ const b=document.createElement("button"); b.textContent=label; b.onclick=fn; return b; }
 
-$("#endTurnBtn").onclick = endTurn;
 $("#logBtn").onclick = downloadLog;
 $("#undoBtn").onclick = undo;
 $("#newGameBtn").onclick = ()=>{
