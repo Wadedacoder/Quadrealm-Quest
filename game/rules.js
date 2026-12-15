@@ -311,7 +311,7 @@ function moveForward(S, p, n, ui){
   for(let k=0;k<n;k++){
     const opts = nextOptions(p.pos); let o = opts[0];
     if(opts.length>1){   // a realm entrance: the only place a piece picks a lane
-      o = ui.chooseLane(laneChoices(p, opts), `${p.name}: which lane into ${realmOf(opts[0].to)}?`) || opts.find(x=>x.energy===0);
+      o = ui.chooseLane(laneChoices(p, opts), `${p.name}: which lane into ${realmOf(opts[0].to)}?`, n-k) || opts.find(x=>x.energy===0);
       if(o.energy){ p.energy = Math.max(0, p.energy + o.energy); say(S, `  → ${p.name} ${o.energy>0?"gains":"pays"} 1 energy for the lane.`); }
     }
     stepTo(p, o.to);

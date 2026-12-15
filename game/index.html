@@ -205,7 +205,7 @@
 <!-- ============ GAME ============ -->
 <div id="game" class="hidden">
   <div id="topbar">
-    <span class="turn" id="turnLabel"></span>
+    <span class="turn">Quadrealm Quest</span>
     <span class="phase" id="phaseLabel"></span>
     <span style="flex:1"></span>
     <span class="zoomgrp">
@@ -218,7 +218,6 @@
     <button id="undoBtn" class="ghost" disabled>↶ Undo</button>
     <button id="logBtn" class="ghost" title="Download the full game log and state">Log ⬇</button>
     <button id="newGameBtn" class="ghost">New Game</button>
-    <button id="endTurnBtn" class="primary">End Turn ▶</button>
   </div>
 
   <div id="boardWrap">
@@ -226,6 +225,7 @@
   </div>
 
   <div id="side">
+    <section id="guide" aria-label="What to do now" tabindex="-1"></section>
     <div class="side-scroll" id="sidePanel"></div>
   </div>
 </div>
@@ -254,6 +254,7 @@
 </div>
 
 <script src="rules.js"></script>
+<script src="guide.js"></script>
 <script src="setup.js"></script>
 <script src="game.js"></script>
 </body>
