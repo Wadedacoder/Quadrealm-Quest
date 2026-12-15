@@ -61,3 +61,45 @@ test("lane preview gives up when another lane choice comes first", () => {
   const entrance = Object.keys(Rules.SPACES).find(id => Rules.nextOptions(id).length>1);
   assert.equal(Guide.landing(Rules.nextOptions(entrance)[0].to, 12), null);
 });
+
+/* ---- Attack preview ---- */
+const spot = (realm) => Object.values(Rules.SPACES).find(s => s.realm===realm && !s.text).id;
+const fight = (id, realm, o={}) => { const fill = ["knight","samurai","cleric"].filter(x=>x!==id).slice(0,2);
+  const S = mk({ phase:"Main", ...o }); S.players = [[id,...fill],["archer","gambler","berserker"],["samurai","ballista","titan"]].map((charIds,i)=>Rules.createPlayer({ name:`Player ${i+1}`, color:"#fff", charIds }));
+  S.players.forEach(p => { p.energy = 9; p.hp -= 10; p.pos = "7,0"; }); if(realm) S.players[0].pos = spot(realm); return S; };
+test("the preview is what the attack really does, for every character, attack, realm and target", () => {
+  for(const c of Rules.ROSTER) for(const realm of [null,"Mountain","Forest","Volcano","Hot Spring"]) for(const ai of [0,1,2]) for(const target of [1,2]){
+    const S = fight(c.id, realm), before = S.players.map(p=>p.hp), frozen = JSON.stringify(S), shown = Guide.preview(S, ai, target);
+    assert.equal(JSON.stringify(S), frozen, "a preview changes nothing");
+    if(c.attacks[ai].needsRoll){ assert.equal(shown.random, true); continue; }
+    Rules.attackFlow(S, ai, { roll:()=>4, choosePlayer:pis=>pis.includes(target)?target:pis[0], confirm:()=>false });
+    assert.deepEqual(shown.change, S.players.map((p,i)=>p.hp-before[i]), `${c.name} ${ai} in ${realm}`);
+  }
+});
+test("the preview counts supports and cards, and stops at 0 HP", () => {
+  const S = fight("knight", null); S.players[0].supports = ["The Titan's Gauntlet"]; assert.equal(Guide.preview(S, 0, 1).change[1], -3);
+  Rules.addEffect(S.players[1], { card:"Armour of Thorns", until:"nextTurn" }); assert.equal(Guide.preview(S, 0, 1).change[0], -1);
+  S.players[1].hp = 1; assert.equal(Guide.preview(S, 0, 1).change[1], -1);
+});
+test("no preview for an attack that can't be paid for", () => {
+  const S = fight("knight", null); S.players[0].energy = 0; assert.equal(Guide.preview(S, 2, 1), null);
+});
+test("reasons name the realm effect behind a changed attack", () => {
+  const why = (id, realm, ai, set=()=>{}) => { const S = fight(id, realm); set(S); return Guide.reasons(S, ai, 1).map(r=>r.text).join("|"); };
+  assert.match(why("archer","Mountain",1), /\+1 Eagle's View/); assert.equal(why("archer","Mountain",0), "");
+  assert.match(why("knight","Volcano",0), /\+2 Heated Edge/); assert.match(why("cleric","Volcano",2), /Molten Power/); assert.equal(why("cleric","Volcano",0), "");
+  assert.match(why("cleric","Hot Spring",2), /\+1 Rejuvenating Waters/); assert.match(why("berserker","Hot Spring",1), /no self-damage/);
+  assert.match(why("berserker","Mountain",0), /free Shrug it Off/);
+  assert.match(why("knight",null,0,S=>{ S.players[1].pos = spot("Forest"); }), /−2 Player 2's Natural Cover/);
+  assert.equal(why("tactician","Mountain",0), "");
+});
+
+/* ---- Playing cards ---- */
+test("a card says why it can't be played, or nothing when it can", () => {
+  const S = mk(); S.players[0].hand = ["Critical Hit","Medic's Touch","Arrow Rain"];
+  assert.match(Guide.cardBlocked(S, "Critical Hit"), /after you move/); assert.equal(Guide.cardBlocked(S, "Medic's Touch"), null);
+  S.phase = "Main"; assert.equal(Guide.cardBlocked(S, "Critical Hit"), null);
+  S.players[0].supports = ["Soul Battery","Veilpiercer"]; assert.match(Guide.cardBlocked(S, "Critical Hit"), /slots are full/);
+  S.phase = "After"; S.players[0].supports = []; assert.match(Guide.cardBlocked(S, "Critical Hit"), /before your action/); assert.equal(Guide.cardBlocked(S, "Medic's Touch"), null);
+  S.winner = 0; assert.match(Guide.cardBlocked(S, "Medic's Touch"), /over/);
+});
